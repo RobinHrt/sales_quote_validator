@@ -1,0 +1,164 @@
+domain = "sales_quote_validator"
+description = "Validates proposed quotes against pricing rules by extracting line items, batch-checking discount authority and margin compliance, then compiling a validation report with approval routing and discount justification assessment."
+main_pipe = "validate_quote"
+
+# --- Concepts ---
+
+[concept.ExtractedLineItems]
+description = "Line items extracted from the proposed quote"
+refines = "Text"
+
+[concept.LineItemValidation]
+description = "Pricing validation result for a single line item"
+
+[concept.LineItemValidation.structure]
+product_sku = { type = "text", description = "Product or SKU name", required = true }
+list_price = { type = "text", description = "List price", required = true }
+quoted_price = { type = "text", description = "Quoted/proposed price", required = true }
+discount_percentage = { type = "text", description = "Calculated discount percentage", required = true }
+discount_authority = { choices = ["within_rep_authority", "needs_manager_approval", "needs_vp_approval", "needs_cfo_approval", "below_floor"], description = "Discount authority level required", required = true }
+margin_check = { choices = ["healthy", "acceptable", "thin", "below_minimum"], description = "Margin assessment", required = true }
+promotional_eligibility = { choices = ["eligible", "not_eligible", "expired_promotion_applied"], description = "Whether a promotion applies", required = true }
+volume_discount_correct = { choices = ["yes", "incorrectly_calculated", "not_applicable"], description = "Whether volume discount is correctly applied", required = true }
+
+[concept.QuoteValidationReport]
+description = "Complete quote validation report with approval routing"
+
+[concept.QuoteValidationReport.structure]
+total_contract_value = { type = "text", description = "Total contract value at quoted prices", required = true }
+total_discount = { type = "text", description = "Total discount amount", required = true }
+blended_discount_percentage = { type = "text", description = "Blended discount across all items", required = true }
+overall_margin = { choices = ["healthy", "acceptable", "thin", "critical"], description = "Overall margin: healthy (>70%), acceptable (50-70%), thin (30-50%), critical (<30%)", required = true }
+approval_chain = { type = "text", description = "Required approval chain based on highest authority needed", required = true }
+discount_justification = { choices = ["strategic", "retention", "volume", "unjustified"], description = "Discount justification assessment", required = true }
+historical_comparison = { type = "text", description = "How this discount compares to similar deals" }
+revenue_impact = { type = "text", description = "Revenue difference: quoted vs. list price" }
+quote_status = { choices = ["approved", "conditionally_approved", "rejected"], description = "Overall quote status", required = true }
+policy_violations = { type = "text", description = "All pricing policy violations" }
+suggested_adjustments = { type = "text", description = "Suggested changes to bring quote into compliance" }
+executive_summary = { type = "text", description = "Summary for deal owner", required = true }
+
+# --- Pipes ---
+
+[pipe.extract_line_items]
+type = "PipeLLM"
+description = "Extract individual line items from the proposed quote"
+inputs = { proposed_quote = "Text", pricing_rules = "Text" }
+output = "Text[]"
+model = "$retrieval"
+prompt = """You are a pricing analyst extracting line items from a sales quote.
+
+Pricing Rules (for reference):
+@pricing_rules
+
+Proposed Quote:
+@proposed_quote
+
+Extract every line item from the quote. For each:
+1. Product/SKU name
+2. List price (from pricing rules if not in quote)
+3. Quoted price
+4. Quantity
+5. Any discount codes or promotions referenced
+6. Any notes about volume discounts
+
+Return each line item as a separate text entry with all details."""
+
+[pipe.validate_single_item]
+type = "PipeLLM"
+description = "Validate pricing for a single line item"
+inputs = { line_item = "Text", pricing_rules = "Text", discount_matrix = "Text" }
+output = "LineItemValidation"
+model = "$engineering-structured"
+prompt = """You are a pricing compliance specialist validating a line item.
+
+Pricing Rules:
+@pricing_rules
+
+Discount Authority Matrix:
+@discount_matrix
+
+Line Item:
+@line_item
+
+Validate this line item:
+
+1. **Product/SKU**: Identify the product.
+2. **Prices**: List price and quoted price.
+3. **Discount %**: Calculate the discount percentage.
+
+4. **Discount authority**: Based on the discount matrix, who needs to approve?
+   - within_rep_authority: Discount within rep's allowed range
+   - needs_manager_approval: Exceeds rep authority
+   - needs_vp_approval: Exceeds manager authority
+   - needs_cfo_approval: Exceeds VP authority
+   - below_floor: Below the absolute minimum (rejected)
+
+5. **Margin check**: Calculate the margin. healthy, acceptable, thin, or below_minimum per the pricing rules.
+
+6. **Promotional eligibility**: Is a promotion being applied? Is it currently valid?
+
+7. **Volume discount**: If a volume discount is applied, is it calculated correctly per the pricing schedule?
+
+Apply the rules exactly. No exceptions — that's what the approval chain is for."""
+
+[pipe.validate_all_items]
+type = "PipeBatch"
+description = "Validate all line items in parallel"
+inputs = { line_items = "Text[]", pricing_rules = "Text", discount_matrix = "Text" }
+output = "LineItemValidation[]"
+branch_pipe_code = "validate_single_item"
+input_list_name = "line_items"
+input_item_name = "line_item"
+
+[pipe.compile_validation_report]
+type = "PipeLLM"
+description = "Compile quote validation report with approval routing"
+inputs = { validations = "LineItemValidation[]", deal_context = "Text", pricing_rules = "Text" }
+output = "QuoteValidationReport"
+model = "$deep-analysis"
+prompt = """You are a deal desk manager compiling a quote validation report.
+
+Pricing Rules:
+@pricing_rules
+
+Deal Context:
+@deal_context
+
+Line Item Validations:
+@validations
+
+Compile the validation report:
+
+1. **Quote totals**: Total contract value, total discount, blended discount percentage.
+
+2. **Overall margin**: healthy (>70%), acceptable (50-70%), thin (30-50%), critical (<30%).
+
+3. **Approval chain**: Based on the highest authority needed across all items, who must approve?
+
+4. **Discount justification**: Is this discount strategic (large deal, competitive pressure), retention (saving at-risk customer), volume (legitimate volume break), or unjustified (no clear rationale)?
+
+5. **Historical comparison**: How does this discount compare to similar deals in terms of size, customer segment, and competitive situation?
+
+6. **Revenue impact**: Total revenue difference between list and quoted prices.
+
+7. **Quote status**: approved (all within policy), conditionally_approved (needs authority sign-off), or rejected (below floor or policy violation).
+
+8. **Policy violations**: List every violation.
+
+9. **Suggested adjustments**: If the quote isn't compliant, suggest specific changes to bring it in line.
+
+10. **Executive summary**: For the deal owner — is this quote good to send? What needs to change? Who needs to approve?
+
+Be precise. The deal team needs a clear answer, not analysis."""
+
+[pipe.validate_quote]
+type = "PipeSequence"
+description = "Extract line items, batch-validate pricing, and compile report"
+inputs = { proposed_quote = "Text", pricing_rules = "Text", discount_matrix = "Text", deal_context = "Text" }
+output = "QuoteValidationReport"
+steps = [
+    { pipe = "extract_line_items", result = "line_items" },
+    { pipe = "validate_all_items", result = "validations" },
+    { pipe = "compile_validation_report", result = "validation_report" },
+]

@@ -1,0 +1,11 @@
+[package]
+name = "quote_validator"
+address = "github.com/RobinHrt/sales_quote_validator"
+version = "1.0.0"
+description = "Quote Pricing Validator: batch line item validation with authority-aware approval routing"
+license = "MIT"
+mthds_version = ">=1.0.0"
+main_pipe = "validate_quote"
+
+[exports.sales_quote_validator]
+pipes = ["validate_quote", "extract_line_items", "validate_single_item", "validate_all_items", "compile_validation_report"]

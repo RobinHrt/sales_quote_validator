@@ -1,0 +1,18 @@
+{
+  "proposed_quote": {
+    "concept": "native.Text",
+    "content": { "text": "text_value" }
+  },
+  "pricing_rules": {
+    "concept": "native.Text",
+    "content": { "text": "text_value" }
+  },
+  "discount_matrix": {
+    "concept": "native.Text",
+    "content": { "text": "text_value" }
+  },
+  "deal_context": {
+    "concept": "native.Text",
+    "content": { "text": "text_value" }
+  }
+}
